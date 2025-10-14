@@ -1,13 +1,13 @@
 services:
-  sshllm:
+  ftpllm:
     build: .
-    container_name: sshllm
+    container_name: ftpllm
     ports:
-      - "2222:22"
+      - "2121:21"
     restart: always
     environment:
       LLM_PROVIDER: "${LLM_PROVIDER}"
       LLM_SERVER_URL: "${LLM_SERVER_URL}"
       LLM_MODEL: "${LLM_MODEL}"
     volumes:
-      - $HOME/tpotce/data/sshlm/log:/opt/sshllm/log
+      - $HOME/tpotce/data/ftpllm/log:/opt/ftpllm/log

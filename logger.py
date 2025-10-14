@@ -4,8 +4,8 @@ import uuid
 import sys
 from datetime import datetime
 
-LOG_DIR = "/opt/sshllm/log"
-LOG_FILE = os.path.join(LOG_DIR, "sshllm.json")
+LOG_DIR = "/opt/ftpllm/log"
+LOG_FILE = os.path.join(LOG_DIR, "ftpllm.json")
 os.makedirs(LOG_DIR, exist_ok=True)
 
 
@@ -27,14 +27,14 @@ def new_session(src_ip: str, src_port: int, dst_ip: str, dst_port: int) -> str:
     """
     session_id = uuid.uuid4().hex
     event = {
-        "eventid": "sshllm.session.connect",
+        "eventid": "ftpllm.session.connect",
         "timestamp": datetime.utcnow().isoformat() + "Z",
         "session": session_id,
         "src_ip": src_ip,
         "src_port": src_port,
         "dst_ip": dst_ip,
         "dst_port": dst_port,
-        "system": "sshllm",
+        "system": "ftpllm",
     }
     _write_log(event)
     return session_id
@@ -43,7 +43,7 @@ def new_session(src_ip: str, src_port: int, dst_ip: str, dst_port: int) -> str:
 def log_auth(session_id: str, username: str, password: str, success: bool):
     """Loggea intento de autenticación"""
     event = {
-        "eventid": "sshllm.login",
+        "eventid": "ftpllm.login",
         "timestamp": datetime.utcnow().isoformat() + "Z",
         "session": session_id,
         "username": username,
@@ -56,7 +56,7 @@ def log_auth(session_id: str, username: str, password: str, success: bool):
 def log_command(session_id: str, command: str):
     """Loggea ejecución de comando"""
     event = {
-        "eventid": "sshllm.command",
+        "eventid": "ftpllm.command",
         "timestamp": datetime.utcnow().isoformat() + "Z",
         "session": session_id,
         "command": command,
@@ -67,7 +67,7 @@ def log_command(session_id: str, command: str):
 def log_disconnect(session_id: str):
     """Loggea desconexión de sesión"""
     event = {
-        "eventid": "sshllm.session.disconnect",
+        "eventid": "ftpllm.session.disconnect",
         "timestamp": datetime.utcnow().isoformat() + "Z",
         "session": session_id,
     }
@@ -76,7 +76,7 @@ def log_disconnect(session_id: str):
 def log_error(session_id: str = None, error: str = "", context: dict = None):
     """Loggea errores del honeypot o del LLM"""
     event = {
-        "eventid": "sshllm.error",
+        "eventid": "ftpllm.error",
         "timestamp": datetime.utcnow().isoformat() + "Z",
         "session": session_id,
         "error": error,

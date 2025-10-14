@@ -1,263 +1,156 @@
+#!/usr/bin/env python3
+# main.py - FTPLLM main server that delegates responses to ftp_simulator
 import socket
 import threading
-import paramiko
 import uuid
 import logging
-logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 from logger import new_session, log_auth, log_command, log_disconnect, log_error
-from shell_simulator import handle_command
+from ftp_simulator import handle_ftp_command  # your modular simulator
 
-HOST_KEY = paramiko.RSAKey.generate(2048)
+logging.getLogger().setLevel(logging.INFO)
 
+BANNER = "220 (ftpllm FTP server ready)\r\n"
 
-class SSHHandler(paramiko.ServerInterface):
-    def __init__(self, session_id):
-        self.event = threading.Event()
-        self.session_history = ""
-        self.username = "user"
-        self.session_id = session_id
-        self.auth_attempts = 0  # contador de intentos
-
-    def check_auth_password(self, username, password):
-        self.auth_attempts += 1
-
-        if self.auth_attempts < 3:
-            # Rechaza los 2 primeros intentos
-            log_auth(self.session_id, username, password, False)
-            return paramiko.AUTH_FAILED
-        else:
-            # En el 3er intento (o más), lo acepta
-            log_auth(self.session_id, username, password, True)
-            self.username = username
-            return paramiko.AUTH_SUCCESSFUL
-
-    def check_channel_request(self, kind, chanid):
-        if kind == "session":
-            return paramiko.OPEN_SUCCEEDED
-        return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
-
-    def check_channel_pty_request(self, channel, term, width, height, pixelwidth, pixelheight, modes):
-        return True
-
-    def check_channel_shell_request(self, channel):
-        self.event.set()
-        return True
-
-
-def sanitize_output(output: str) -> str:
-    if not isinstance(output, str):
-        output = "" if output is None else str(output)
-    output = output.replace("```bash", "").replace("```", "")
-    return output.replace("\n", "\r\n")
-
+def recv_line(client):
+    buf = bytearray()
+    while True:
+        try:
+            chunk = client.recv(1024)
+        except ConnectionResetError:
+            return ""
+        if not chunk:
+            # EOF
+            if not buf:
+                return ""
+            break
+        buf.extend(chunk)
+        # busca CRLF o LF
+        if b"\r\n" in buf:
+            line, rest = buf.split(b"\r\n", 1)
+            # dejar el resto en el socket no es trivial; asumimos que cliente envía línea por línea
+            return line.decode(errors="ignore")
+        if b"\n" in buf:
+            line, rest = buf.split(b"\n", 1)
+            return line.decode(errors="ignore")
+        # else: seguir leyendo
+    return buf.decode(errors="ignore")
 
 def handle_client(client, addr):
-    #Sesion ssh
     session_id = str(uuid.uuid4())
-    server = SSHHandler(session_id)
+    username = ""
+    authenticated = False
+    session_history = ""  # acumulamos historial para contexto LLM/simulador
 
-    try:    
-
-        transport = paramiko.Transport(client)
-        transport.add_server_key(HOST_KEY)
-        transport.start_server(server=server)
-
-        chan = transport.accept(20)
-        if chan is None:
-            log_error(
-                session_id=session_id,
-                error="SSH channel not established",
-                context={"src_ip": addr[0], "src_port": addr[1]},
-            )
+    try:
+        local_ip, local_port = client.getsockname()
+        new_session(session_id, addr[0], addr[1], local_port)
+        # enviar banner inicial
+        try:
+            client.sendall(BANNER.encode())
+        except Exception as e:
+            log_error(session_id, "Failed to send banner", {"exception": str(e)})
             client.close()
             return
 
-        local_ip, local_port = client.getsockname()
-        new_session(session_id, addr[0], addr[1],local_port)
-
-        #Shell llm
-        prompt = lambda: f"{server.username}@sshllm:~$ "
-
-        def clear_line():
-            chan.send("\r\x1b[2K")
-
-        def render_line():
-            clear_line()
-            chan.send(prompt() + buffer)
-            if cursor < len(buffer):
-                chan.send(f"\x1b[{len(buffer)-cursor}D")
-
-        chan.send(f"Welcome\r\n{prompt()}")
-
-        buffer = ""
-        cursor = 0
-        history = []
-        history_index = -1
-        temp_buffer = ""
-
         while True:
-            data = chan.recv(1024).decode(errors="ignore")
-            if not data:
+            # recibir una línea de comando del cliente
+            line = recv_line(client)
+            if line == "":
+                # cliente cerró la conexión
                 break
 
-            i = 0
-            while i < len(data):
-                ch = data[i]
+            raw = line.strip()
+            if not raw:
+                # si línea vacía, ignorar
+                continue
 
-                # Enter
-                if ch in ("\r", "\n"):
-                    if ch == "\r" and i + 1 < len(data) and data[i+1] == "\n":
-                        i += 1
-                    cmd = buffer
-                    chan.send("\r\n")
+            # actualizar historial y log
+            session_history += raw + "\n"
+            try:
+                log_command(session_id, raw)
+            except Exception:
+                # no bloquear si log falla
+                pass
 
-                    if cmd.strip():
-                        history.append(cmd)
-                        history_index = -1
-                        temp_buffer = ""
-                        server.session_history += f"$ {cmd.strip()}\n"
-                        log_command(session_id, cmd.strip())
-
-                        try:
-                            response = handle_command(cmd,session_id, server.session_history, server.username)
-                        except Exception as e:
-                            response = f"bash: {cmd.strip()}: command failed ({e})"
-
-                        chan.send(sanitize_output(response or "") + "\r\n" + prompt())
-                    else:
-                        chan.send(prompt())
-
-                    buffer = ""
-                    cursor = 0
-
-                # Ctrl+D
-                elif ch == "\x04":
-                    chan.send("\r\nlogout\r\n")
-                    return
-
-                # Ctrl+C
-                elif ch == "\x03":
-                    chan.send("^C\r\n" + prompt())
-                    buffer = ""
-                    cursor = 0
-                    history_index = -1
-                    temp_buffer = ""
-
-                # Backspace
-                elif ch == "\x7f":
-                    if cursor > 0:
-                        buffer = buffer[:cursor-1] + buffer[cursor:]
-                        cursor -= 1
-                        render_line()
-
-                # Secuencias ANSI
-                elif ch == "\x1b":
-                    seq = data[i:i+6]
-                    consumed = 1
-
-                    if seq.startswith("\x1b[") and len(seq) >= 3:
-                        final = seq[2]
-                        consumed = 3
-
-                        if final == "A":  # Up
-                            if history:
-                                if history_index == -1:
-                                    temp_buffer = buffer
-                                    history_index = len(history) - 1
-                                elif history_index > 0:
-                                    history_index -= 1
-                                buffer = history[history_index]
-                                cursor = len(buffer)
-                                render_line()
-
-                        elif final == "B":  # Down
-                            if history_index != -1:
-                                history_index += 1
-                                if history_index >= len(history):
-                                    history_index = -1
-                                    buffer = temp_buffer
-                                else:
-                                    buffer = history[history_index]
-                                cursor = len(buffer)
-                                render_line()
-
-                        elif final == "C":  # Right
-                            if cursor < len(buffer):
-                                cursor += 1
-                                chan.send("\x1b[1C")
-
-                        elif final == "D":  # Left
-                            if cursor > 0:
-                                cursor -= 1
-                                chan.send("\x1b[1D")
-
-                        else:
-                            if "~" in seq:
-                                tilde_idx = seq.index("~")
-                                consumed = tilde_idx + 1
-                                numpart = seq[2:tilde_idx]
-                                if numpart == "3":  # Delete
-                                    if cursor < len(buffer):
-                                        buffer = buffer[:cursor] + buffer[cursor+1:]
-                                        render_line()
-                                elif numpart in ("1", "7"):  # Home
-                                    cursor = 0
-                                    render_line()
-                                elif numpart in ("4", "8"):  # End
-                                    cursor = len(buffer)
-                                    render_line()
-                            elif seq.startswith("\x1bOH"):  # Home
-                                consumed = 3
-                                cursor = 0
-                                render_line()
-                            elif seq.startswith("\x1bOF"):  # End
-                                consumed = 3
-                                cursor = len(buffer)
-                                render_line()
-
-                    i += consumed
-                    continue
-
-                # Carácter normal (inserción)
+            # delegar en el simulador modular para obtener la respuesta (incluye CRLF)
+            try:
+                resp = handle_ftp_command(raw, session_id, session_history, username,control_sock=client)
+            except Exception as e:
+                log_error(session_id, "ftp_simulator failed", {"exception": str(e)})
+                resp = "421 Service error, closing control connection.\r\n"
+                
+            # enviar la respuesta tal cual (ftp_simulator debe devolver CRLF-terminated text)
+            try:
+                if resp is None:
+                    resp = ""
+                # asegurar bytes
+                if isinstance(resp, str):
+                    client.sendall(resp.encode())
                 else:
-                    buffer = buffer[:cursor] + ch + buffer[cursor:]
-                    cursor += 1
-                    render_line()
+                    client.sendall(bytes(resp))
+            except Exception as e:
+                log_error(session_id, "Failed to send response to client", {"exception": str(e)})
+                break
 
-                i += 1
-    except (paramiko.SSHException, EOFError, ConnectionResetError) as e:
-        log_error(
-            session_id=session_id,
-            error="SSH handshake aborted",
-            context={"src_ip": addr[0], "src_port": addr[1], "reason": str(e)},
-        )
+            # si el response indica login exitoso (230) => marcar autenticado
+            try:
+                if isinstance(resp, str) and resp.startswith("230"):
+                    authenticated = True
+                    # Si el username no estaba establecido, intentar extraer de historial (last USER)
+                    # buscar la última línea USER en session_history
+                    for ln in reversed(session_history.splitlines()):
+                        if ln.upper().startswith("USER "):
+                            username = ln.split(" ", 1)[1].strip()
+                            break
+                    # registrar éxito si no lo hizo already (ftp_simulator may have logged)
+                    try:
+                        log_auth(session_id, username or "", "<hidden>", True)
+                    except Exception:
+                        pass
+
+            except Exception:
+                pass
+
+            # Si el comando fue QUIT y el simulador lo gestionó, puede haber cerrado sesión
+            if isinstance(resp, str) and resp.startswith("221"):
+                break
+
     except Exception as e:
         log_error(
             session_id=session_id,
-            error="Unexpected error in handle_client",
+            error="Unexpected error in FTP handle_client",
             context={"src_ip": addr[0], "src_port": addr[1], "reason": str(e)},
         )
     finally:
+        # intentar limpiar contador de auth si el módulo exporta la función o variable interna
+        try:
+            # ftp_simulator._reset_auth_attempts(session_id) if exists
+            import ftp_simulator
+            if hasattr(ftp_simulator, "_reset_auth_attempts"):
+                try:
+                    ftp_simulator._reset_auth_attempts(session_id)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
         try:
             log_disconnect(session_id)
         except Exception:
             pass
-        try:
-            chan.close()
-        except Exception:
-            pass
+
         try:
             client.close()
         except Exception:
             pass
 
 
-def start_server(host="0.0.0.0", port=22):
+def start_server(host="0.0.0.0", port=21):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((host, port))
     sock.listen(100)
-    print(f"SSHLLM listening on {host}:{port}")
+    print(f"FTPLLM listening on {host}:{port}")
     while True:
         client, addr = sock.accept()
         threading.Thread(target=handle_client, args=(client, addr), daemon=True).start()
@@ -265,4 +158,3 @@ def start_server(host="0.0.0.0", port=22):
 
 if __name__ == "__main__":
     start_server()
-
