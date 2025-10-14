@@ -1,30 +1,30 @@
-# SSHLLM 🐚🤖
+# FTPLLM 🐚🤖
 
-[![GitHub last commit](https://img.shields.io/github/last-commit/JesusAngelEHU/sshllm)](https://github.com/JesusAngelEHU/sshllm)
+[![GitHub last commit](https://img.shields.io/github/last-commit/JesusAngelEHU/ftpllm)](https://github.com/JesusAngelEHU/ftpllm)
 [![Docker Pulls](https://img.shields.io/docker/pulls/jesusangelgh/sshllm)](https://hub.docker.com/r/jesusangelgh/sshllm)
 
-SSHLLM es un **servidor SSH simulado** que integra un **modelo de lenguaje LLM** para generar respuestas a los comandos de usuario.  
+FTPLLM es un **servidor FTP simulado** que integra un **modelo de lenguaje LLM** para generar respuestas a los comandos de usuario.  
 Ideal para **simulaciones, pruebas de seguridad y aprendizaje**.
 
 ---
 
 ## ✨ Características
 
-- Shell interactivo simulado con historial de comandos y soporte ANSI.
+- Servidor FTP interactivo simulado con historial de comandos y soporte ANSI.
 - Respuestas generadas por LLM.
 - Registro completo de sesiones, comandos y desconexiones.
 - Manejo de errores del LLM de forma segura.
-- Soporte multiusuario simulado y autenticación SSH realista.
+- Soporte multiusuario simulado.
 
 ---
 
 ## 🛠️ Instalación
 
 ### 1. Clonar el repositorio
-git clone https://github.com/JesusAngelEHU/sshllm.git  
-cd sshllm
+git clone https://github.com/JesusAngelEHU/ftpllm.git  
+cd ftpllm
 ### 2. Construir el contenedor Docker
-docker build -t sshllm .
+docker build -t ftpllm .
 ### 3. Levantar con Docker Compose
 docker compose up -d
 Ajusta el puerto y variables de entorno según tu entorno.
